@@ -1,29 +1,35 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:table_calendar/table_calendar.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-void main() => runApp(const CalendarApp());
+void main() {
+  runApp(const MyApp());
+}
 
-class CalendarApp extends StatelessWidget {
-  const CalendarApp({super.key});
+class Event {
+  final String title;
+  Event(this.title);
+
+  @override
+  String toString() => title;
+}
+
+class MyApp extends StatelessWidget {
+  const MyApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Calendar',
+      title: 'My Calendar App',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(colorSchemeSeed: Colors.indigo, useMaterial3: true),
+      theme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.deepPurple),
+        useMaterial3: true,
+      ),
       home: const CalendarPage(),
     );
   }
-}
-
-class Event {
-  Event(this.title, [this.time]);
-
-  final String title;
-  final TimeOfDay? time;
-
-  int get sortKey => time == null ? -1 : time!.hour * 60 + time!.minute;
 }
 
 class CalendarPage extends StatefulWidget {
@@ -34,184 +40,160 @@ class CalendarPage extends StatefulWidget {
 }
 
 class _CalendarPageState extends State<CalendarPage> {
-  final Map<DateTime, List<Event>> _events = {};
+  CalendarFormat _calendarFormat = CalendarFormat.month;
   DateTime _focusedDay = DateTime.now();
-  DateTime _selectedDay = DateTime.now();
-  CalendarFormat _format = CalendarFormat.month;
+  DateTime? _selectedDay;
+  Map<DateTime, List<Event>> _events = {};
+  final TextEditingController _eventController = TextEditingController();
 
-  /// Normalise to a date-only UTC key so lookups ignore time of day.
-  DateTime _key(DateTime d) => DateTime.utc(d.year, d.month, d.day);
-
-  List<Event> _eventsFor(DateTime d) {
-    final list = List<Event>.from(_events[_key(d)] ?? const <Event>[]);
-    list.sort((a, b) => a.sortKey.compareTo(b.sortKey));
-    return list;
+  @override
+  void initState() {
+    super.initState();
+    _selectedDay = _focusedDay;
+    _loadEvents(); // Load saved events when app opens
   }
 
-  Future<void> _addEvent() async {
-    final controller = TextEditingController();
-    TimeOfDay? time;
+  @override
+  void dispose() {
+    _eventController.dispose();
+    super.dispose();
+  }
 
-    final created = await showDialog<Event>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: const Text('New event'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: controller,
-                autofocus: true,
-                textCapitalization: TextCapitalization.sentences,
-                decoration: const InputDecoration(labelText: 'Title'),
-              ),
-              const SizedBox(height: 12),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  icon: const Icon(Icons.schedule),
-                  label: Text(time == null ? 'Add time' : time!.format(context)),
-                  onPressed: () async {
-                    final picked = await showTimePicker(
-                      context: context,
-                      initialTime: time ?? TimeOfDay.now(),
-                    );
-                    if (picked != null) setDialogState(() => time = picked);
-                  },
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final title = controller.text.trim();
-                if (title.isEmpty) return;
-                Navigator.pop(dialogContext, Event(title, time));
-              },
-              child: const Text('Save'),
-            ),
-          ],
-        ),
-      ),
-    );
-    controller.dispose();
+  // PERMANENT SAVE - Save to phone storage
+  Future<void> _saveEvents() async {
+    final prefs = await SharedPreferences.getInstance();
+    final Map<String, List<String>> data = {};
+    _events.forEach((day, events) {
+      data[day.toIso8601String()] = events.map((e) => e.title).toList();
+    });
+    await prefs.setString('my_events', jsonEncode(data));
+  }
 
-    if (created != null) {
+  // PERMANENT LOAD - Load from phone storage
+  Future<void> _loadEvents() async {
+    final prefs = await SharedPreferences.getInstance();
+    final String? saved = prefs.getString('my_events');
+    if (saved != null) {
+      final Map<String, dynamic> data = jsonDecode(saved);
       setState(() {
-        _events.putIfAbsent(_key(_selectedDay), () => []).add(created);
+        data.forEach((key, value) {
+          DateTime day = DateTime.parse(key);
+          // Normalize to day only (no time) so calendar matches
+          DateTime normalized = DateTime.utc(day.year, day.month, day.day);
+          _events[normalized] = (value as List)
+              .map((title) => Event(title.toString()))
+              .toList();
+        });
       });
     }
   }
 
-  void _deleteEvent(Event event) {
+  List<Event> _getEventsForDay(DateTime day) {
+    return _events[DateTime.utc(day.year, day.month, day.day)] ?? [];
+  }
+
+  void _addEvent() {
+    if (_eventController.text.isEmpty) return;
+    if (_selectedDay == null) return;
+
     setState(() {
-      final list = _events[_key(_selectedDay)];
-      list?.remove(event);
-      if (list != null && list.isEmpty) _events.remove(_key(_selectedDay));
+      final day = DateTime.utc(_selectedDay!.year, _selectedDay!.month, _selectedDay!.day);
+      if (_events[day] != null) {
+        _events[day]!.add(Event(_eventController.text));
+      } else {
+        _events[day] = [Event(_eventController.text)];
+      }
+      _eventController.clear();
     });
+    _saveEvents(); // Save immediately after adding
+    Navigator.of(context).pop();
+  }
+
+  void _showAddDialog() {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Add Event'),
+        content: TextField(
+          controller: _eventController,
+          decoration: const InputDecoration(hintText: 'e.g. Birthday, Meeting...'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: _addEvent,
+            child: const Text('Add'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final selectedEvents = _eventsFor(_selectedDay);
-    final theme = Theme.of(context);
-
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Calendar'),
-        actions: [
-          IconButton(
-            tooltip: 'Today',
-            icon: const Icon(Icons.today),
-            onPressed: () => setState(() {
-              _focusedDay = DateTime.now();
-              _selectedDay = DateTime.now();
-            }),
-          ),
-        ],
+        title: const Text('My Calendar App 📅'),
+        centerTitle: true,
+      ),
+      floatingActionButton: FloatingActionButton(
+        onPressed: _showAddDialog,
+        child: const Icon(Icons.add),
       ),
       body: Column(
         children: [
           TableCalendar<Event>(
-            firstDay: DateTime.utc(2000, 1, 1),
-            lastDay: DateTime.utc(2100, 12, 31),
+            firstDay: DateTime.utc(2020, 1, 1),
+            lastDay: DateTime.utc(2030, 12, 31),
             focusedDay: _focusedDay,
-            calendarFormat: _format,
-            startingDayOfWeek: StartingDayOfWeek.monday,
+            calendarFormat: _calendarFormat,
             selectedDayPredicate: (day) => isSameDay(_selectedDay, day),
-            eventLoader: _eventsFor,
-            onDaySelected: (selected, focused) => setState(() {
-              _selectedDay = selected;
-              _focusedDay = focused;
-            }),
-            onFormatChanged: (format) => setState(() => _format = format),
-            onPageChanged: (focused) => _focusedDay = focused,
-            calendarStyle: CalendarStyle(
+            onDaySelected: (selectedDay, focusedDay) {
+              setState(() {
+                _selectedDay = selectedDay;
+                _focusedDay = focusedDay;
+              });
+            },
+            onFormatChanged: (format) {
+              setState(() {
+                _calendarFormat = format;
+              });
+            },
+            onPageChanged: (focusedDay) {
+              _focusedDay = focusedDay;
+            },
+            eventLoader: _getEventsForDay,
+            calendarStyle: const CalendarStyle(
               todayDecoration: BoxDecoration(
-                color: theme.colorScheme.primary.withValues(alpha: 0.35),
+                color: Colors.deepPurple,
                 shape: BoxShape.circle,
               ),
               selectedDecoration: BoxDecoration(
-                color: theme.colorScheme.primary,
+                color: Colors.orange,
                 shape: BoxShape.circle,
               ),
               markerDecoration: BoxDecoration(
-                color: theme.colorScheme.tertiary,
+                color: Colors.red,
                 shape: BoxShape.circle,
               ),
             ),
           ),
-          const Divider(height: 1),
+          const SizedBox(height: 8),
           Expanded(
-            child: selectedEvents.isEmpty
-                ? Center(
-                    child: Text(
-                      'No events on this day',
-                      style: theme.textTheme.bodyLarge,
-                    ),
-                  )
-                : ListView.builder(
-                    itemCount: selectedEvents.length,
-                    itemBuilder: (context, i) {
-                      final e = selectedEvents[i];
-                      return Dismissible(
-                        key: ObjectKey(e),
-                        direction: DismissDirection.endToStart,
-                        background: Container(
-                          color: theme.colorScheme.error,
-                          alignment: Alignment.centerRight,
-                          padding: const EdgeInsets.only(right: 20),
-                          child: const Icon(Icons.delete, color: Colors.white),
-                        ),
-                        onDismissed: (_) => _deleteEvent(e),
-                        child: ListTile(
-                          leading: const Icon(Icons.event),
-                          title: Text(e.title),
-                          subtitle:
-                              e.time == null ? null : Text(e.time!.format(context)),
-                          trailing: IconButton(
-                            icon: const Icon(Icons.delete_outline),
-                            onPressed: () => _deleteEvent(e),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
+            child: ListView(
+              children: _getEventsForDay(_selectedDay ?? _focusedDay)
+                  .map((event) => ListTile(
+                        leading: const Icon(Icons.event),
+                        title: Text(event.title),
+                      ))
+                  .toList(),
+            ),
           ),
         ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _addEvent,
-        icon: const Icon(Icons.add),
-        label: const Text('Add event'),
       ),
     );
   }
 }
-
